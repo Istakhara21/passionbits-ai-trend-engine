@@ -1,18 +1,20 @@
 import { NextResponse } from 'next/server';
 
-export async function GET() {
+export async function POST(req: Request) {
   try {
     const apiKey = process.env.YOUTUBE_API_KEY;
     
-    // 1. REAL SCRAPE: Search YouTube for recent "UGC business" Shorts
-    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoDuration=short&q=UGC%20business%20product&maxResults=25&key=${apiKey}`;
+    const { searchQuery, minRatio } = await req.json();
+    const formattedQuery = encodeURIComponent(searchQuery || 'UGC business product');
+    const ratioLimit = parseInt(minRatio) || 100;
+    
+    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoDuration=short&q=${formattedQuery}&maxResults=25&key=${apiKey}`;
     const searchRes = await fetch(searchUrl);
     const searchData = await searchRes.json();
     
     const videoIds = searchData.items.map((item: any) => item.id.videoId).join(',');
     const channelIds = searchData.items.map((item: any) => item.snippet.channelId).join(',');
     
-    // 2. GET REAL METRICS: Fetch View Counts and Subscriber Counts
     const videoStatsUrl = `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${videoIds}&key=${apiKey}`;
     const channelStatsUrl = `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${channelIds}&key=${apiKey}`;
     
@@ -20,15 +22,13 @@ export async function GET() {
     const videoData = await videoRes.json();
     const channelData = await channelRes.json();
     
-    // 3. THE MATH FILTER (Views > 100 * Subs)
     const winners = [];
-    
     for (let i = 0; i < videoData.items.length; i++) {
       const views = parseInt(videoData.items[i].statistics.viewCount || '0');
       const subs = parseInt(channelData.items[i]?.statistics.subscriberCount || '0');
       const videoId = videoData.items[i].id;
       
-      if (subs > 0 && (views / subs) > 100) {
+      if (views >= 100000 && subs > 0 && (views / subs) > ratioLimit) {
         winners.push({
           id: videoId,
           title: searchData.items[i].snippet.title,
@@ -41,31 +41,33 @@ export async function GET() {
       }
     }
 
-    // Limit to top 5 winners for the blog
     const topTrends = winners.slice(0, 5);
-    
     if (topTrends.length === 0) {
-      return NextResponse.json({ error: "No trends found today with >100 ratio." }, { status: 404 });
+      return NextResponse.json({ error: `No trends found for "${searchQuery}" with >${ratioLimit} ratio and 100k+ views.` }, { status: 404 });
     }
 
-    // 4. AI ANALYSIS (Pollinations.ai - Free)
-    const trendDataString = topTrends.map((v, i) => 
-      `Trend ${i+1}: Title: ${v.title} | Ratio: ${v.ratio}`
-    ).join('\n');
+    const trendDataString = topTrends.map((v, i) => `Trend ${i+1}: Title: ${v.title} | Ratio: ${v.ratio}`).join('\n');
 
-    const prompt = `You are a UGC trend analyst. Here are real trending YouTube Shorts with a Views-to-Subscriber ratio > 100:
-    ${trendDataString}
+    const prompt = `You are an expert B2B content strategist for PassionBits. Write a blog post for professional brands (SaaS, B2B, Tech) about current YouTube/TikTok trends. Adopt a confident, direct, and professional tone. Do not use generic marketing fluff.
     
-    Write a short, engaging blog post for D2C brands analyzing these trends. 
+    Here are the trending videos:
+    ${trendDataString}
+
     Return ONLY valid JSON in this exact format:
     {
-      "blog_title": "Catchy blog title",
-      "intro": "1 sentence intro about why these trends are working for D2C",
-      "analyses": [
-        "Analysis for trend 1...",
-        "Analysis for trend 2...",
-        "Analysis for trend 3..."
-      ]
+      "blog_title": "Catchy, professional blog title mentioning the niche and month/year",
+      "author": "PassionBits AI",
+      "date": "July 15, 2026",
+      "intro": "2-3 sentences setting the context for why professional brands need to pay attention to these trends right now.",
+      "trends": [
+        {
+          "name": "A short, catchy name for the trend",
+          "description": "A paragraph explaining the vibe and energy of the trend.",
+          "how_to_hop_on": "Direct, actionable advice on how a professional brand can use this trend.",
+          "best_for": "Comma-separated list of specific B2B/SaaS industries"
+        }
+      ],
+      "conclusion": "A 2-sentence wrap-up paragraph about PassionBits helping professional brands build content frameworks."
     }`;
 
     const aiRes = await fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`);
@@ -74,13 +76,14 @@ export async function GET() {
     const cleanJson = aiText.replace(/```json/g, '').replace(/```/g, '');
     const blogPost = JSON.parse(cleanJson);
 
-    // 5. MERGE AI TEXT WITH REAL VIDEO DATA
     const finalBlog = {
-      title: blogPost.blog_title,
-      intro: blogPost.intro,
+      ...blogPost,
       trends: topTrends.map((trend, i) => ({
         ...trend,
-        analysis: blogPost.analyses[i] || "Analysis unavailable."
+        name: blogPost.trends[i]?.name || "Trend",
+        description: blogPost.trends[i]?.description || "",
+        how_to_hop_on: blogPost.trends[i]?.how_to_hop_on || "",
+        best_for: blogPost.trends[i]?.best_for || ""
       }))
     };
 
